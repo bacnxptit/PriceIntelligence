@@ -1,109 +1,65 @@
-import time
+import re
 import scrapy
-from bs4 import BeautifulSoup
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
 
 
 class IphoneMobilecitySpider(scrapy.Spider):
     name = "mobilecity"
     collection_name = "iphone_mobilecity"
     allowed_domains = ["mobilecity.vn"]
-    custom_settings = {"ROBOTSTXT_OBEY": False}
+    start_urls = ["https://mobilecity.vn/dien-thoai-iphone-chinh-hang-vna"]
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.driver = None
-        opts = Options()
-        opts.add_argument("--headless=new")
-        opts.add_argument("--no-sandbox")
-        opts.add_argument("--disable-dev-shm-usage")
-        opts.add_argument("--disable-gpu")
-        opts.add_argument("--disable-software-rasterizer")
-        opts.add_argument("--disable-extensions")
-        opts.add_argument("--window-size=1920,1080")
-        opts.add_argument(
-            "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-        )
-        opts.add_argument("--disable-blink-features=AutomationControlled")
-        opts.add_experimental_option("excludeSwitches", ["enable-automation"])
-        opts.add_experimental_option("useAutomationExtension", False)
-
-        try:
-            self.driver = webdriver.Chrome(options=opts)
-        except Exception as exc:
-            self.logger.error(f"Khởi tạo Chrome Driver thất bại: {exc}")
-            self.driver = None
-
-    def start_requests(self):
-        if not self.driver:
-            self.logger.error("Driver chưa khởi tạo được, dừng spider mobilecity an toàn.")
-            return
-        yield scrapy.Request(
-            url="data:text/html,<html></html>",
-            callback=self.parse,
-            dont_filter=True,
-        )
+    custom_settings = {
+        "USER_AGENT": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "DEFAULT_REQUEST_HEADERS": {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Referer": "https://www.google.com/",
+        },
+        "ROBOTSTXT_OBEY": False,
+        "DOWNLOAD_DELAY": 1.0,
+    }
 
     def parse(self, response):
-        url = "https://mobilecity.vn/dien-thoai-iphone-chinh-hang-vna"
-        self.logger.info(f"==> [Selenium] Truy cập: {url}")
-        self.driver.get(url)
-        try:
-            self.driver.maximize_window()
-        except Exception:
-            pass
-        time.sleep(3)
-
-        click_count = 0
-        while True:
-            try:
-                btn = self.driver.find_element(By.ID, "product_view_more")
-                if btn.is_displayed():
-                    self.driver.execute_script(
-                        "arguments[0].scrollIntoView({block:'center'});", btn
-                    )
-                    time.sleep(1)
-                    self.driver.execute_script("arguments[0].click();", btn)
-                    click_count += 1
-                    self.logger.info(f"==> Bấm 'Xem thêm' lần {click_count}")
-                    time.sleep(3)
-                else:
-                    break
-            except Exception:
-                break
-
-        soup = BeautifulSoup(self.driver.page_source, "html.parser")
-        product_items = soup.select("div.product-list-item")
-        self.logger.info(f"==> TỔNG SỐ SẢN PHẨM: {len(product_items)}")
+        """
+        Parse trực tiếp danh sách div.product-list-item từ HTML tĩnh của MobileCity
+        (không cần Selenium, tương thích hoàn toàn với Scrapy 2.17+).
+        """
+        product_items = response.css("div.product-list-item")
+        count = 0
 
         for it in product_items:
-            name_tag = it.select_one("div.product-item-left p.name a")
-            if not name_tag or not name_tag.get_text(strip=True):
+            name = (it.css("div.product-item-left p.name a::text").get() or "").strip()
+            if not name or "iphone" not in name.lower():
                 continue
 
-            raw = name_tag.get("href", "")
-            price_tag = it.select_one("div.product-item-left p.price")
-            img_tag = it.select_one("div.product-item-image img")
-            badge_tag = it.select_one("div.hot-and-new span")
-            mask_items = it.select("div.mask ul.mask-list li")
+            raw_url = it.css("div.product-item-left p.name a::attr(href)").get() or ""
+            price = (it.css("div.product-item-left p.price::text").get() or "").strip()
+            if not price:
+                continue
 
-            # ⭐ yield thẳng item — không cần Request giả
+            full_url = response.urljoin(raw_url) if raw_url else response.url
+            image_url = (
+                it.css("div.product-item-image img::attr(data-original)").get()
+                or it.css("div.product-item-image img::attr(src)").get()
+            )
+            badge = (it.css("div.hot-and-new span::text").get() or "").strip() or None
+            cap_match = re.search(r"(\d+\s*(?:GB|TB))", name, re.IGNORECASE)
+            capacity = cap_match.group(1).upper().replace(" ", "") if cap_match else None
+
+            count += 1
             yield {
-                "name": name_tag.get_text(strip=True),
-                "price": price_tag.get_text(strip=True) if price_tag else None,
-                "badge": badge_tag.get_text(strip=True) if badge_tag else None,
-                "product_url": raw if raw.startswith("http") else f"https://mobilecity.vn{raw}",
-                "image_url": (img_tag.get("src") or img_tag.get("data-original-src")) if img_tag else None,
-                "warranty_policy": [m.get_text(strip=True) for m in mask_items],
+                "name": name,
+                "capacity": capacity,
+                "price": price,
+                "original_price": price,
+                "badge": badge,
+                "product_url": full_url,
+                "url": full_url,
+                "image_url": image_url,
             }
 
-    def closed(self, reason):
-        if self.driver:
-            try:
-                self.driver.quit()
-            except Exception:
-                pass
-            self.logger.info("==> Đã đóng Chrome Driver.")
+        self.logger.info(f"MobileCity: Đã thu thập {count} sản phẩm iPhone từ {response.url}")
