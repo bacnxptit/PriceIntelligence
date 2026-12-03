@@ -6,9 +6,13 @@ on:
   workflow_dispatch: # Cho phép bấm nút "Run workflow" thủ công bất kỳ lúc nào trên GitHub
 
 jobs:
-  crawl_and_etl:
+  # ============================================================
+  # JOB 1: 4 sàn chạy trực tiếp trên GitHub Cloud (ubuntu-latest)
+  # ============================================================
+  crawl_cloud:
+    name: Crawl 4 Stores (GitHub Cloud)
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -25,12 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify Chrome Environment
-        run: |
-          echo "Checking Chrome installation on runner:"
-          google-chrome --version || chromium-browser --version || true
-
-      - name: Run 8 Scrapy Spiders
+      - name: Run 4 Cloud-compatible Spiders
         env:
           MONGO_URI: ${{ secrets.MONGO_URI }}
           MONGODB_URI: ${{ secrets.MONGO_URI }}
@@ -39,16 +38,71 @@ jobs:
           SCRAPEOPS_API_KEY: ${{ secrets.SCRAPEOPS_API_KEY }}
         run: |
           cd "Code/priceintelli-crawler"
-          echo "Starting crawling 8 stores..."
-          scrapy crawl apple_vn || echo "Spider apple_vn exited with warning/error, continuing..."
-          scrapy crawl fptshop || echo "Spider fptshop exited with warning/error, continuing..."
-          scrapy crawl thegioididong || echo "Spider thegioididong exited with warning/error, continuing..."
-          scrapy crawl topzone || echo "Spider topzone exited with warning/error, continuing..."
-          scrapy crawl cellphones || echo "Spider cellphones exited with warning/error, continuing..."
-          scrapy crawl hoanghamobile || echo "Spider hoanghamobile exited with warning/error, continuing..."
-          scrapy crawl viettelstore || echo "Spider viettelstore exited with warning/error, continuing..."
-          scrapy crawl mobilecity || echo "Spider mobilecity exited with warning/error, continuing..."
-          echo "Finished crawling phase across all 8 stores!"
+          echo "Crawling 4 stores on GitHub Cloud..."
+          scrapy crawl apple_vn || echo "apple_vn exited with warning, continuing..."
+          scrapy crawl cellphones || echo "cellphones exited with warning, continuing..."
+          scrapy crawl hoanghamobile || echo "hoanghamobile exited with warning, continuing..."
+          scrapy crawl viettelstore || echo "viettelstore exited with warning, continuing..."
+          echo "Finished cloud crawl phase!"
+
+  # ============================================================
+  # JOB 2: 4 sàn chặn IP nước ngoài -> chạy trên Self-Hosted Runner (IP Việt Nam)
+  # ============================================================
+  crawl_vietnam_ip:
+    name: Crawl 4 VN-Only Stores (Self-Hosted VN IP)
+    runs-on: self-hosted
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (if needed)
+        shell: bash
+        run: |
+          python -m pip install -q -r requirements.txt
+
+      - name: Run 4 VN-IP Spiders
+        shell: bash
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          MONGODB_URI: ${{ secrets.MONGO_URI }}
+          MONGODB_DB: imdb
+          MONGO_DB: imdb
+          SCRAPEOPS_API_KEY: ${{ secrets.SCRAPEOPS_API_KEY }}
+        run: |
+          cd "Code/priceintelli-crawler"
+          echo "Crawling 4 VN-restricted stores on Self-Hosted Runner..."
+          python -m scrapy crawl fptshop || echo "fptshop exited with warning, continuing..."
+          python -m scrapy crawl thegioididong || echo "thegioididong exited with warning, continuing..."
+          python -m scrapy crawl topzone || echo "topzone exited with warning, continuing..."
+          python -m scrapy crawl mobilecity || echo "mobilecity exited with warning, continuing..."
+          echo "Finished VN-IP crawl phase!"
+
+  # ============================================================
+  # JOB 3: Chạy ETL làm sạch & nạp PostgreSQL (Supabase) sau khi crawl xong
+  # ============================================================
+  run_etl:
+    name: Clean & Load to PostgreSQL (Supabase)
+    needs: [crawl_cloud, crawl_vietnam_ip]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
       - name: Run ETL Pipeline
         env:
